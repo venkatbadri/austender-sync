@@ -3,18 +3,22 @@ import requests
 import pandas as pd
 from datetime import datetime, timedelta, timezone
 
-# Pull contracts modified in the last 30 days
 end_time = datetime.now(timezone.utc)
 start_time = end_time - timedelta(days=30)
 
-url = (
-    f"https://tenders.gov.au"
-    f"{start_time.strftime('%Y-%m-%dT%H:%M:%SZ')}/{end_time.strftime('%Y-%m-%dT%H:%M:%SZ')}"
-)
+base_url = "https://tenders.gov.au"
+start_str = start_time.strftime("%Y-%m-%dT%H:%M:%SZ")
+end_str = end_time.strftime("%Y-%m-%dT%H:%M:%SZ")
+url = f"{base_url}/{start_str}/{end_str}"
+
+headers = {
+    "User-Agent": "Mozilla/5.0 (compatible; AusTenderSync/1.0)",
+    "Accept": "application/json"
+}
 
 all_releases = []
 while url:
-    response = requests.get(url, timeout=30)
+    response = requests.get(url, headers=headers, timeout=30)
     response.raise_for_status()
     data = response.json()
     all_releases.extend(data.get("releases", []))
@@ -23,7 +27,6 @@ while url:
 rows = []
 for release in all_releases:
     agency = release.get("buyer", {}).get("name", "")
-    
     supplier_name = ""
     supplier_abn = ""
     for party in release.get("parties", []):
