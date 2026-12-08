@@ -3,13 +3,15 @@ import requests
 import pandas as pd
 from datetime import datetime, timedelta, timezone
 
+# Query the last 7 days of modified contracts (fast and avoids AusTender server timeouts)
 end_time = datetime.now(timezone.utc)
-start_time = end_time - timedelta(days=30)
+start_time = end_time - timedelta(days=7)
 
-base_url = "https://tenders.gov.au"
+host = "api.tenders.gov.au"
+path = "ocds/findByDates/contractLastModified"
 start_str = start_time.strftime("%Y-%m-%dT%H:%M:%SZ")
 end_str = end_time.strftime("%Y-%m-%dT%H:%M:%SZ")
-url = f"{base_url}/{start_str}/{end_str}"
+url = f"https://{host}/{path}/{start_str}/{end_str}"
 
 headers = {
     "User-Agent": "Mozilla/5.0 (compatible; AusTenderSync/1.0)",
