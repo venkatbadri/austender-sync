@@ -1,7 +1,10 @@
 import os
+import json
 import requests
 import pandas as pd
 from datetime import datetime, timedelta, timezone
+
+TARGET_SON = "SON3520191"
 
 end_time = datetime.now(timezone.utc)
 start_time = end_time - timedelta(days=7)
@@ -29,18 +32,33 @@ paths = [
     "ocds/findByDates/contractLastModified"
 ]
 
-all_releases = []
+# 1. Collect unique OCIDs from the last 7 days
+ocids = set()
 for path in paths:
     url = f"https://{host}/{path}/{start_str}/{end_str}"
     while url:
         response = requests.get(url, headers=headers, timeout=30)
         response.raise_for_status()
         data = response.json()
-        all_releases.extend(data.get("releases", []))
+        for rel in data.get("releases", []):
+            if rel.get("ocid"):
+                ocids.add(rel["ocid"])
         url = data.get("links", {}).get("next")
 
+print(f"Checking full details for {len(ocids)} releases...")
+
+# 2. Fetch full release details so SON3520191 and Category text are included
 rows = []
-for release in all_releases:
+for ocid in ocids:
+    detail_url = f"https://{host}/ocds/release/{ocid}"
+    res = requests.get(detail_url, headers=headers, timeout=30)
+    if res.status_code != 200:
+        continue
+    release = res.json()
+
+    if TARGET_SON not in json.dumps(release):
+        continue
+
     agency = release.get("buyer", {}).get("name", "")
     supplier_name = ""
     supplier_abn = ""
@@ -55,22 +73,10 @@ for release in all_releases:
                 if ident.get("scheme") == "AU-ABN":
                     supplier_abn = ident.get("id", "")
 
-    rel_son_id = ""
-    for rel_proc in release.get("relatedProcesses", []):
-        if "framework" in rel_proc.get("relationship", []):
-            rel_son_id = rel_proc.get("identifier", "")
-            break
-
     tender = release.get("tender", {})
     cn_proc_method = tender.get("procurementMethodDetails", "") or tender.get("procurementMethod", "")
 
     for contract in release.get("contracts", []):
-        son_id = rel_son_id
-        for rel_proc in contract.get("relatedProcesses", []):
-            if "framework" in rel_proc.get("relationship", []):
-                son_id = rel_proc.get("identifier", "")
-                break
-
         items = contract.get("items", [])
         category = ""
         item_desc = ""
@@ -83,9 +89,9 @@ for release in all_releases:
 
         rows.append({
             "Agency": agency,
-            "SON ID": son_id,
-            "SON Title": "Information Communication Technology Provider Arrangement" if son_id == "SON3520191" else "",
-            "SON Procurement Method": "Open tender" if son_id else "",
+            "SON ID": TARGET_SON,
+            "SON Title": "Information Communication Technology Provider Arrangement",
+            "SON Procurement Method": "Open tender",
             "CN ID": contract.get("id", ""),
             "Supplier Name": supplier_name,
             "Supplier ABN": supplier_abn,
@@ -96,8 +102,8 @@ for release in all_releases:
             "Start Date": fmt_date(contract.get("period", {}).get("startDate", "")),
             "End Date": fmt_date(contract.get("period", {}).get("endDate", "")),
             "Value (AUD)": contract.get("value", {}).get("amount", 0),
-            "Panel Arrangement": "Yes" if son_id else "No",
-            "Panel ID": "PNL2331" if son_id == "SON3520191" else "",
+            "Panel Arrangement": "Yes",
+            "Panel ID": "PNL2331",
             "Publish Date": fmt_date(contract.get("dateSigned", "")),
             "Last Updated": fmt_date(release.get("date", ""))
         })
@@ -113,6 +119,7 @@ if rows:
     df = pd.DataFrame(rows)
     df = df.drop_duplicates(subset=["CN ID"], keep="last")
     df.to_csv("austender_data.csv", index=False)
-    print(f"Saved {len(df)} unique records to austender_data.csv")
+    print(f"Saved {len(df)} unique {TARGET_SON} records to austender_data.csv")
 else:
     pd.DataFrame(columns=columns).to_csv("austender_data.csv", index=False)
+    print(f"No {TARGET_SON} records modified in the last 7 days.")
