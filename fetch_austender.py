@@ -23,14 +23,15 @@ def fmt_date(iso_str):
     except ValueError:
         return iso_str
 
-endpoints = [
-    "https://tenders.gov.au",
-    "https://tenders.gov.au"
+host = "api.tenders.gov.au"
+paths = [
+    "ocds/findByDates/contractPublished",
+    "ocds/findByDates/contractLastModified"
 ]
 
 all_releases = []
-for base_url in endpoints:
-    url = f"{base_url}/{start_str}/{end_str}"
+for path in paths:
+    url = f"https://{host}/{path}/{start_str}/{end_str}"
     while url:
         response = requests.get(url, headers=headers, timeout=30)
         response.raise_for_status()
