@@ -3,9 +3,11 @@ import requests
 import pandas as pd
 from datetime import datetime, timedelta, timezone
 
-# Query the last 7 days of modified contracts (fast and avoids AusTender server timeouts)
+TARGET_SON = "SON3520191"
+
+# Pull contracts modified in the last 30 days
 end_time = datetime.now(timezone.utc)
-start_time = end_time - timedelta(days=7)
+start_time = end_time - timedelta(days=30)
 
 host = "api.tenders.gov.au"
 path = "ocds/findByDates/contractLastModified"
@@ -18,6 +20,15 @@ headers = {
     "Accept": "application/json"
 }
 
+def fmt_date(iso_str):
+    if not iso_str:
+        return ""
+    try:
+        dt = datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
+        return dt.strftime("%d %b %Y %H:%M:%S")
+    except ValueError:
+        return iso_str
+
 all_releases = []
 while url:
     response = requests.get(url, headers=headers, timeout=30)
@@ -28,39 +39,86 @@ while url:
 
 rows = []
 for release in all_releases:
+    # Extract Agency and Supplier details
     agency = release.get("buyer", {}).get("name", "")
     supplier_name = ""
     supplier_abn = ""
+
     for party in release.get("parties", []):
-        if "supplier" in party.get("roles", []):
+        roles = party.get("roles", [])
+        if not agency and ("procuringEntity" in roles or "buyer" in roles):
+            agency = party.get("name", "")
+        if "supplier" in roles and not supplier_name:
             supplier_name = party.get("name", "")
             for ident in party.get("additionalIdentifiers", []):
                 if ident.get("scheme") == "AU-ABN":
                     supplier_abn = ident.get("id", "")
+
+    # Extract release-level SON ID
+    rel_son_id = ""
+    for rel_proc in release.get("relatedProcesses", []):
+        if "framework" in rel_proc.get("relationship", []):
+            rel_son_id = rel_proc.get("identifier", "")
             break
 
+    tender = release.get("tender", {})
+    cn_proc_method = tender.get("procurementMethodDetails", "") or tender.get("procurementMethod", "")
+
     for contract in release.get("contracts", []):
+        son_id = rel_son_id
+        for rel_proc in contract.get("relatedProcesses", []):
+            if "framework" in rel_proc.get("relationship", []):
+                son_id = rel_proc.get("identifier", "")
+                break
+
+        # Keep ONLY SON3520191 contracts
+        if son_id != TARGET_SON:
+            continue
+
+        items = contract.get("items", [])
+        category = ""
+        item_desc = ""
+        if items:
+            classification = items[0].get("classification", {})
+            category = classification.get("description", "") or classification.get("id", "")
+            item_desc = items[0].get("description", "")
+
+        description = contract.get("description", "") or item_desc or contract.get("title", "")
+
         rows.append({
-            "CN_ID": contract.get("id", ""),
-            "OCID": release.get("ocid", ""),
-            "Title": contract.get("title", ""),
-            "Status": contract.get("status", ""),
-            "Value_AUD": contract.get("value", {}).get("amount", 0),
-            "Start_Date": contract.get("period", {}).get("startDate", ""),
-            "End_Date": contract.get("period", {}).get("endDate", ""),
-            "Date_Signed": contract.get("dateSigned", ""),
             "Agency": agency,
-            "Supplier": supplier_name,
-            "Supplier_ABN": supplier_abn
+            "SON ID": son_id,
+            "SON Title": "Information Communication Technology Provider Arrangement",
+            "SON Procurement Method": "Open tender",
+            "CN ID": contract.get("id", ""),
+            "Supplier Name": supplier_name,
+            "Supplier ABN": supplier_abn,
+            "Description": description,
+            "Category": category,
+            "CN Procurement Method": cn_proc_method,
+            "Agency Ref. ID": contract.get("title", ""),
+            "Start Date": fmt_date(contract.get("period", {}).get("startDate", "")),
+            "End Date": fmt_date(contract.get("period", {}).get("endDate", "")),
+            "Value (AUD)": contract.get("value", {}).get("amount", 0),
+            "Panel Arrangement": "Yes",
+            "Panel ID": "PNL2331",
+            "Publish Date": fmt_date(contract.get("dateSigned", "")),
+            "Last Updated": fmt_date(release.get("date", ""))
         })
+
+columns = [
+    "Agency", "SON ID", "SON Title", "SON Procurement Method", "CN ID",
+    "Supplier Name", "Supplier ABN", "Description", "Category",
+    "CN Procurement Method", "Agency Ref. ID", "Start Date", "End Date",
+    "Value (AUD)", "Panel Arrangement", "Panel ID", "Publish Date", "Last Updated"
+]
 
 if rows:
     df = pd.DataFrame(rows)
-    df = df.drop_duplicates(subset=["CN_ID"], keep="last")
+    df = df.drop_duplicates(subset=["CN ID"], keep="last")
     df.to_csv("austender_data.csv", index=False)
-    print(f"Saved {len(df)} unique records to austender_data.csv")
-elif not os.path.exists("austender_data.csv"):
-    pd.DataFrame(columns=[
-        "CN_ID", "OCID", "Title", "Status", "Value_AUD",
-        "Start_Date", "End_Date", "Date_Signed", "Agency", "Supplier", "Supplier_ABN"
-    ]).to_csv("austender_data.csv", index=False)
+    print(f"Saved {len(df)} unique {TARGET_SON} records to austender_data.csv")
+else:
+    # Always write header so Zoho URL sync never fails even if 0 SON3520191 updates occurred
+    pd.DataFrame(columns=columns).to_csv("austender_data.csv", index=False)
+    print(f"No new {TARGET_SON} records in window; wrote empty CSV with headers.")
