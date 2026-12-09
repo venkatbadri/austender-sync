@@ -1,13 +1,14 @@
 import os
+import json
 import requests
 import pandas as pd
 from datetime import datetime, timedelta, timezone
 
 TARGET_SON = "SON3520191"
 
-# Pull contracts modified in the last 30 days
+# Pull contracts modified in the last 90 days
 end_time = datetime.now(timezone.utc)
-start_time = end_time - timedelta(days=30)
+start_time = end_time - timedelta(days=90)
 
 host = "api.tenders.gov.au"
 path = "ocds/findByDates/contractLastModified"
@@ -39,7 +40,10 @@ while url:
 
 rows = []
 for release in all_releases:
-    # Extract Agency and Supplier details
+    # Fast check: skip release if TARGET_SON does not appear anywhere in the release JSON
+    if TARGET_SON not in json.dumps(release):
+        continue
+
     agency = release.get("buyer", {}).get("name", "")
     supplier_name = ""
     supplier_abn = ""
@@ -54,27 +58,10 @@ for release in all_releases:
                 if ident.get("scheme") == "AU-ABN":
                     supplier_abn = ident.get("id", "")
 
-    # Extract release-level SON ID
-    rel_son_id = ""
-    for rel_proc in release.get("relatedProcesses", []):
-        if "framework" in rel_proc.get("relationship", []):
-            rel_son_id = rel_proc.get("identifier", "")
-            break
-
     tender = release.get("tender", {})
     cn_proc_method = tender.get("procurementMethodDetails", "") or tender.get("procurementMethod", "")
 
     for contract in release.get("contracts", []):
-        son_id = rel_son_id
-        for rel_proc in contract.get("relatedProcesses", []):
-            if "framework" in rel_proc.get("relationship", []):
-                son_id = rel_proc.get("identifier", "")
-                break
-
-        # Keep ONLY SON3520191 contracts
-        if son_id != TARGET_SON:
-            continue
-
         items = contract.get("items", [])
         category = ""
         item_desc = ""
@@ -87,7 +74,7 @@ for release in all_releases:
 
         rows.append({
             "Agency": agency,
-            "SON ID": son_id,
+            "SON ID": TARGET_SON,
             "SON Title": "Information Communication Technology Provider Arrangement",
             "SON Procurement Method": "Open tender",
             "CN ID": contract.get("id", ""),
@@ -119,6 +106,5 @@ if rows:
     df.to_csv("austender_data.csv", index=False)
     print(f"Saved {len(df)} unique {TARGET_SON} records to austender_data.csv")
 else:
-    # Always write header so Zoho URL sync never fails even if 0 SON3520191 updates occurred
     pd.DataFrame(columns=columns).to_csv("austender_data.csv", index=False)
-    print(f"No new {TARGET_SON} records in window; wrote empty CSV with headers.")
+    print(f"No {TARGET_SON} records found in the last 90 days.")
